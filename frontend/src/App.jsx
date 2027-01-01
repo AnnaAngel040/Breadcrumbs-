@@ -22,6 +22,7 @@ import AuthModal from './components/AuthModal';
 
 import {
   checkBackendStatus,
+  clearAuthToken,
   submitTextEntry,
   submitAudioEntry,
 } from './services/api';
@@ -42,11 +43,14 @@ function HeroScreen({ account, onBack, onNavigateToFindCare, onSignOut, onSelect
   const [showTextInput, setShowTextInput] = useState(false);
   const [textInput, setTextInput] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submittingMode, setSubmittingMode] = useState('text'); // 'audio' | 'text'
+  const [voiceError, setVoiceError] = useState('');
   const [lastResult, setLastResult] = useState(null);
   const [hasConsent, setHasConsent] = useState(true);
 
   // Audio Recording Refs
   const mediaRecorderRef = useRef(null);
+  const mediaStreamRef = useRef(null);
   const audioChunksRef = useRef([]);
   const timerIntervalRef = useRef(null);
 
@@ -117,97 +121,103 @@ function HeroScreen({ account, onBack, onNavigateToFindCare, onSignOut, onSelect
     };
   }, [isRecording]);
 
-  const speechRecognitionRef = useRef(null);
-  const recognizedTextRef = useRef('');
+  const getSupportedAudioMimeType = () => {
+    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+      return '';
+    }
+    const candidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/ogg;codecs=opus',
+    ];
+    return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || '';
+  };
+
+  useEffect(() => {
+    return () => {
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+        mediaStreamRef.current = null;
+      }
+    };
+  }, []);
 
   const toggleRecording = async () => {
+    if (isSubmitting) return;
+
     if (isRecording) {
       setIsRecording(false);
-      setIsSubmitting(true);
-      if (speechRecognitionRef.current) {
-        try {
-          speechRecognitionRef.current.stop();
-        } catch {}
-      }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        setSubmittingMode('audio');
+        setIsSubmitting(true);
         mediaRecorderRef.current.stop();
-      } else {
-        setTimeout(async () => {
-          const spoken = recognizedTextRef.current.trim();
-          let res;
-          if (spoken) {
-            res = await submitTextEntry(userId, spoken);
-          } else {
-            res = await submitAudioEntry(userId, new Blob());
-          }
+      }
+      return;
+    }
+
+    setLastResult(null);
+    setVoiceError('');
+    resultFadeAnim.setValue(0);
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      !navigator.mediaDevices.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setVoiceError('Microphone audio recording is not supported in this browser. Please type your reflection below.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const preferredMimeType = getSupportedAudioMimeType();
+      const recorder = preferredMimeType
+        ? new MediaRecorder(stream, { mimeType: preferredMimeType })
+        : new MediaRecorder(stream);
+
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        mediaStreamRef.current = null;
+        mediaRecorderRef.current = null;
+
+        const mimeType = recorder.mimeType || preferredMimeType || 'audio/webm';
+        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+        audioChunksRef.current = [];
+
+        try {
+          const res = await submitAudioEntry(userId, audioBlob);
           handleEntrySuccess(res);
-        }, 1000);
-      }
-    } else {
-      setLastResult(null);
-      resultFadeAnim.setValue(0);
-      recognizedTextRef.current = '';
-
-      // Initialize Web Speech Recognition for live audio-to-text
-      if (typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition)) {
-        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-        try {
-          const recognition = new SpeechRecognition();
-          recognition.continuous = true;
-          recognition.interimResults = false;
-          recognition.onresult = (event) => {
-            let fullText = '';
-            for (let i = 0; i < event.results.length; i++) {
-              fullText += event.results[i][0].transcript + ' ';
-            }
-            recognizedTextRef.current = fullText.trim();
-          };
-          recognition.onerror = (err) => {
-            console.warn('Speech recognition warning:', err);
-          };
-          recognition.start();
-          speechRecognitionRef.current = recognition;
-        } catch (e) {
-          console.warn('Speech recognition start failed:', e);
-        }
-      }
-
-      if (typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          const recorder = new MediaRecorder(stream);
-          mediaRecorderRef.current = recorder;
-          audioChunksRef.current = [];
-          recorder.ondataavailable = (event) => {
-            if (event.data.size > 0) audioChunksRef.current.push(event.data);
-          };
-          recorder.onstop = async () => {
-            stream.getTracks().forEach((track) => track.stop());
-            const spoken = recognizedTextRef.current.trim();
-            let res;
-            if (spoken) {
-              res = await submitTextEntry(userId, spoken);
-            } else {
-              const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-              res = await submitAudioEntry(userId, audioBlob);
-            }
-            handleEntrySuccess(res);
-          };
-          recorder.start();
-          setIsRecording(true);
         } catch (err) {
-          console.warn('Microphone access not available, running simulated check-in:', err.message);
-          setIsRecording(true);
+          setIsSubmitting(false);
+          setVoiceError(err.message || 'Voice transcription failed. Make sure the backend is running at 127.0.0.1:8000.');
         }
-      } else {
-        setIsRecording(true);
-      }
+      };
+
+      recorder.start();
+      setIsRecording(true);
+    } catch (err) {
+      setVoiceError(`Microphone access unavailable (${err.message || 'permission denied'}). Please allow mic access or type below.`);
     }
   };
 
   const handleTextSubmit = async () => {
     if (!textInput.trim() || isSubmitting) return;
+    setSubmittingMode('text');
     setIsSubmitting(true);
+    setVoiceError('');
     setLastResult(null);
     resultFadeAnim.setValue(0);
     const res = await submitTextEntry(userId, textInput.trim());
@@ -218,6 +228,7 @@ function HeroScreen({ account, onBack, onNavigateToFindCare, onSignOut, onSelect
 
   const handleEntrySuccess = (entry) => {
     setIsSubmitting(false);
+    if (!entry) return;
     setLastResult(entry);
     Animated.timing(resultFadeAnim, {
       toValue: 1,
@@ -292,7 +303,11 @@ function HeroScreen({ account, onBack, onNavigateToFindCare, onSignOut, onSelect
         {isSubmitting && (
           <View style={styles.submittingBox}>
             <ActivityIndicator size="small" color="#5C3818" />
-            <Text style={styles.submittingText}>Analyzing emotional reflection...</Text>
+            <Text style={styles.submittingText}>
+              {submittingMode === 'audio'
+                ? 'Transcribing locally with Whisper & analyzing...'
+                : 'Analyzing emotional reflection...'}
+            </Text>
           </View>
         )}
 
@@ -325,6 +340,7 @@ function HeroScreen({ account, onBack, onNavigateToFindCare, onSignOut, onSelect
             <TouchableOpacity
               style={[styles.micPillWrapper, isRecording && styles.micPillActive]}
               onPress={toggleRecording}
+              disabled={isSubmitting}
               activeOpacity={0.85}
               accessibilityLabel={isRecording ? 'Stop Recording' : 'Start Voice Check-in'}
             >
@@ -336,6 +352,12 @@ function HeroScreen({ account, onBack, onNavigateToFindCare, onSignOut, onSelect
             </TouchableOpacity>
           </Animated.View>
         </View>
+
+        {voiceError ? (
+          <View style={styles.voiceErrorBox}>
+            <Text style={styles.voiceErrorText}>⚠️ {voiceError}</Text>
+          </View>
+        ) : null}
 
         <TouchableOpacity
           style={styles.typeToggleBtn}
@@ -564,6 +586,7 @@ export default function App() {
   const handleSignOut = () => {
     setActiveAccount(null);
     setScreen('welcome');
+    clearAuthToken();
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.removeItem('breadcrumbs_active_account');
@@ -747,6 +770,22 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#6B4423',
     fontStyle: 'italic',
+  },
+  voiceErrorBox: {
+    marginTop: 10,
+    backgroundColor: '#FEE2E2',
+    borderColor: '#DC2626',
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    maxWidth: 340,
+  },
+  voiceErrorText: {
+    fontSize: 12,
+    color: '#991B1B',
+    fontWeight: '600',
+    textAlign: 'center',
   },
 
   // Mic Pulse Visualizer

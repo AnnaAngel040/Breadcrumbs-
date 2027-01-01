@@ -6,6 +6,7 @@ file-based, zero setup. No ORM — plain sqlite3 is plenty at this scale and
 keeps the code easy to explain to a judge.
 """
 
+import json
 import os
 import sqlite3
 import uuid
@@ -25,7 +26,8 @@ CREATE TABLE IF NOT EXISTS entries (
     reason TEXT,
     stress_score REAL NOT NULL,
     confidence REAL NOT NULL,
-    similarity_group_id TEXT
+    similarity_group_id TEXT,
+    embedding TEXT
 );
 
 CREATE TABLE IF NOT EXISTS accounts (
@@ -33,6 +35,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     display_name TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'patient',   -- 'patient' or 'therapist'
     email TEXT,
+    password_hash TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -55,21 +58,38 @@ CREATE TABLE IF NOT EXISTS therapist_patient_links (
     PRIMARY KEY (therapist_id, patient_id)
 );
 
+CREATE TABLE IF NOT EXISTS consent_invites (
+    code_hash TEXT PRIMARY KEY,
+    patient_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_by TEXT,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_entries_user ON entries (user_id);
 CREATE INDEX IF NOT EXISTS idx_entries_user_category ON entries (user_id, category);
 CREATE INDEX IF NOT EXISTS idx_links_therapist ON therapist_patient_links (therapist_id);
 CREATE INDEX IF NOT EXISTS idx_links_patient ON therapist_patient_links (patient_id);
+CREATE INDEX IF NOT EXISTS idx_consent_patient ON consent_invites (patient_id);
 """
 
 
 def init_db(db_path: str = DB_PATH) -> None:
     with sqlite3.connect(db_path) as conn:
         conn.executescript(SCHEMA)
-        # Safe migration if table already exists without 'reason' column
+        # Safe migration if table already exists without 'reason' or 'embedding' columns
         cursor = conn.execute("PRAGMA table_info(entries)")
         cols = [row[1] for row in cursor.fetchall()]
         if "reason" not in cols:
             conn.execute("ALTER TABLE entries ADD COLUMN reason TEXT")
+        if "embedding" not in cols:
+            conn.execute("ALTER TABLE entries ADD COLUMN embedding TEXT")
+        # Safe migration if accounts table already exists without 'password_hash'
+        acc_cursor = conn.execute("PRAGMA table_info(accounts)")
+        acc_cols = [row[1] for row in acc_cursor.fetchall()]
+        if "password_hash" not in acc_cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN password_hash TEXT")
         conn.commit()
 
 
@@ -92,18 +112,20 @@ def insert_entry(
     reason: Optional[str] = None,
     entry_date: Optional[str] = None,
     similarity_group_id: Optional[str] = None,
+    embedding: Optional[list[float]] = None,
     db_path: str = DB_PATH,
 ) -> dict:
     entry_id = str(uuid.uuid4())
     entry_date = entry_date or datetime.now(timezone.utc).isoformat()
+    embedding_json = json.dumps(embedding) if embedding is not None else None
 
     with get_conn(db_path) as conn:
         conn.execute(
             """
             INSERT INTO entries
                 (entry_id, user_id, date, transcript, category,
-                 reason, stress_score, confidence, similarity_group_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 reason, stress_score, confidence, similarity_group_id, embedding)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 entry_id,
@@ -115,6 +137,7 @@ def insert_entry(
                 stress_score,
                 confidence,
                 similarity_group_id,
+                embedding_json,
             ),
         )
         conn.commit()
@@ -129,6 +152,7 @@ def insert_entry(
         "stress_score": stress_score,
         "confidence": confidence,
         "similarity_group_id": similarity_group_id,
+        "embedding": embedding,
     }
 
 
@@ -138,7 +162,19 @@ def get_entries_for_user(user_id: str, db_path: str = DB_PATH) -> list[dict]:
             "SELECT * FROM entries WHERE user_id = ? ORDER BY date ASC",
             (user_id,),
         ).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        raw_emb = d.get("embedding")
+        if isinstance(raw_emb, str) and raw_emb:
+            try:
+                d["embedding"] = json.loads(raw_emb)
+            except Exception:
+                d["embedding"] = None
+        else:
+            d["embedding"] = None
+        out.append(d)
+    return out
 
 
 def update_similarity_group(entry_id: str, group_id: str, db_path: str = DB_PATH) -> None:
@@ -199,6 +235,7 @@ def create_account(
     display_name: str,
     role: str = "patient",
     email: Optional[str] = None,
+    password_hash: Optional[str] = None,
     db_path: str = DB_PATH,
 ) -> dict:
     """Create a patient or therapist account. role must be 'patient' or 'therapist'."""
@@ -207,17 +244,48 @@ def create_account(
     created_at = datetime.now(timezone.utc).isoformat()
     with get_conn(db_path) as conn:
         conn.execute(
-            "INSERT OR IGNORE INTO accounts (user_id, display_name, role, email, created_at) VALUES (?,?,?,?,?)",
-            (user_id, display_name, role, email, created_at),
+            """INSERT OR IGNORE INTO accounts (user_id, display_name, role, email, password_hash, created_at)
+               VALUES (?,?,?,?,?,?)""",
+            (user_id, display_name, role, email, password_hash, created_at),
         )
         conn.commit()
-    return {"user_id": user_id, "display_name": display_name, "role": role, "email": email, "created_at": created_at}
+    return {
+        "user_id": user_id,
+        "display_name": display_name,
+        "role": role,
+        "email": email,
+        "created_at": created_at,
+    }
 
 
 def get_account(user_id: str, db_path: str = DB_PATH) -> Optional[dict]:
+    """Return public account fields (never includes password_hash)."""
     with get_conn(db_path) as conn:
-        row = conn.execute("SELECT * FROM accounts WHERE user_id = ?", (user_id,)).fetchone()
+        row = conn.execute(
+            "SELECT user_id, display_name, role, email, created_at FROM accounts WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
     return dict(row) if row else None
+
+
+def get_account_with_password(user_id: str, db_path: str = DB_PATH) -> Optional[dict]:
+    """Internal login lookup including password_hash. Never return directly in API responses."""
+    with get_conn(db_path) as conn:
+        row = conn.execute(
+            "SELECT user_id, display_name, role, email, password_hash, created_at FROM accounts WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def set_account_password(user_id: str, password_hash: str, db_path: str = DB_PATH) -> bool:
+    with get_conn(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE accounts SET password_hash = ? WHERE user_id = ?",
+            (password_hash, user_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
 
 # ─── Therapist profile management ────────────────────────────────────────────
@@ -295,4 +363,70 @@ def get_therapist_for_patient(patient_id: str, db_path: str = DB_PATH) -> Option
             (patient_id,),
         ).fetchone()
     return row["therapist_id"] if row else None
+
+
+def get_therapists_for_patient(patient_id: str, db_path: str = DB_PATH) -> list[dict]:
+    """Returns all therapists actively linked to a patient."""
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            """SELECT l.therapist_id, l.linked_at, a.display_name
+               FROM therapist_patient_links l
+               LEFT JOIN accounts a ON l.therapist_id = a.user_id
+               WHERE l.patient_id = ?
+               ORDER BY l.linked_at ASC""",
+            (patient_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def unlink_therapist_patient(therapist_id: str, patient_id: str, db_path: str = DB_PATH) -> bool:
+    """Revokes a therapist's access to a patient's records."""
+    with get_conn(db_path) as conn:
+        cur = conn.execute(
+            "DELETE FROM therapist_patient_links WHERE therapist_id = ? AND patient_id = ?",
+            (therapist_id, patient_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+# ─── Patient Consent Invite Codes ────────────────────────────────────────────
+
+def create_consent_invite(
+    code_hash: str,
+    patient_id: str,
+    expires_at: str,
+    db_path: str = DB_PATH,
+) -> dict:
+    created_at = datetime.now(timezone.utc).isoformat()
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """INSERT INTO consent_invites (code_hash, patient_id, expires_at, created_at)
+               VALUES (?, ?, ?, ?)""",
+            (code_hash, patient_id, expires_at, created_at),
+        )
+        conn.commit()
+    return {"patient_id": patient_id, "expires_at": expires_at, "created_at": created_at}
+
+
+def consume_consent_invite(
+    code_hash: str,
+    patient_id: str,
+    therapist_id: str,
+    db_path: str = DB_PATH,
+) -> bool:
+    """Atomically verify and consume a single-use consent code for (patient_id, therapist_id)."""
+    now = datetime.now(timezone.utc).isoformat()
+    with get_conn(db_path) as conn:
+        cur = conn.execute(
+            """UPDATE consent_invites
+               SET used_by = ?, used_at = ?
+               WHERE code_hash = ?
+                 AND patient_id = ?
+                 AND used_at IS NULL
+                 AND expires_at > ?""",
+            (therapist_id, now, code_hash, patient_id, now),
+        )
+        conn.commit()
+        return cur.rowcount == 1
 

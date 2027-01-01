@@ -48,6 +48,11 @@ def _get_whisper_model():
     return _local_whisper_model
 
 
+def preload_whisper_model():
+    """Eagerly load the Whisper model (e.g. on server startup) to avoid cold-start latency."""
+    return _get_whisper_model()
+
+
 def transcribe(audio_file_path: str) -> str:
     """Transcribe an audio file locally using Whisper on CPU.
 

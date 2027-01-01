@@ -10,7 +10,7 @@ import {
   ActivityIndicator,
   ScrollView,
 } from 'react-native';
-import { createAccount, getAccount } from '../services/api';
+import { createAccount, loginAccount } from '../services/api';
 
 export default function AuthModal({
   visible,
@@ -24,6 +24,7 @@ export default function AuthModal({
   const [userId, setUserId] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -32,6 +33,7 @@ export default function AuthModal({
     if (visible) {
       setRole(initialRole);
       setMode(initialMode);
+      setPassword('');
       setError('');
       setLoading(false);
     }
@@ -46,6 +48,11 @@ export default function AuthModal({
       return;
     }
 
+    if (!password) {
+      setError('Please enter your password.');
+      return;
+    }
+
     setLoading(true);
 
     try {
@@ -55,13 +62,24 @@ export default function AuthModal({
           setLoading(false);
           return;
         }
+        if (password.length < 8) {
+          setError('Password must be at least 8 characters long.');
+          setLoading(false);
+          return;
+        }
 
-        const account = await createAccount(cleanId, displayName.trim(), role, email.trim() || null);
+        const account = await createAccount(
+          cleanId,
+          displayName.trim(),
+          role,
+          email.trim() || null,
+          password
+        );
         setLoading(false);
         onAuthSuccess(account);
       } else {
-        // Sign in
-        const account = await getAccount(cleanId);
+        // Sign in with real password verification
+        const account = await loginAccount(cleanId, password);
         setLoading(false);
         onAuthSuccess(account);
       }
@@ -179,6 +197,22 @@ export default function AuthModal({
               </View>
             </>
           )}
+
+          <View style={styles.formGroup}>
+            <Text style={styles.label}>
+              {mode === 'signup' ? 'PASSWORD (MIN 8 CHARACTERS) *' : 'PASSWORD *'}
+            </Text>
+            <TextInput
+              style={styles.input}
+              placeholder={mode === 'signup' ? 'Create a strong password' : 'Enter your password'}
+              placeholderTextColor="#A47B55"
+              value={password}
+              onChangeText={setPassword}
+              secureTextEntry={true}
+              autoCapitalize="none"
+              onSubmitEditing={handleSubmit}
+            />
+          </View>
 
           {/* Submit Button */}
           <TouchableOpacity

@@ -32,6 +32,9 @@ def process_audio_entry(user_id: str, audio_file_path: str) -> dict:
     else:
         transcript = transcription.transcribe(audio_file_path)
 
+    if not transcript or not transcript.strip():
+        raise ValueError("No speech detected in audio recording.")
+
     return process_text_entry(user_id, transcript)
 
 
@@ -52,6 +55,14 @@ def process_text_entry(user_id: str, transcript: str) -> dict:
     from app.risk_keywords import check_acute_risk_keywords
     is_flagged = check_acute_risk_keywords(transcript)
 
+    embedding = None
+    try:
+        from app.stressor_similarity import encode_text
+        embedding = encode_text(transcript)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).warning("Skipping embedding computation (%s)", e)
+
     # Privacy / Zero Raw Data Retention: Discard raw transcript, store only structured metrics
     entry = database.insert_entry(
         user_id=user_id,
@@ -60,6 +71,7 @@ def process_text_entry(user_id: str, transcript: str) -> dict:
         stress_score=stress_score,
         confidence=prediction["confidence"],
         transcript=None,
+        embedding=embedding,
     )
     entry["is_flagged"] = is_flagged
     entry["show_crisis_resources"] = is_flagged

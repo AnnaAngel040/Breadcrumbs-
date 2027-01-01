@@ -22,6 +22,7 @@ export default function TherapistPortalModal({
   const [loading, setLoading] = useState(true);
   const [selectedReportPatientId, setSelectedReportPatientId] = useState(null);
   const [linkPatientId, setLinkPatientId] = useState('');
+  const [consentCode, setConsentCode] = useState('');
   const [linkLoading, setLinkLoading] = useState(false);
   const [linkFeedback, setLinkFeedback] = useState({ type: '', message: '' });
 
@@ -39,8 +40,13 @@ export default function TherapistPortalModal({
 
   const handleLinkPatient = async () => {
     const pid = linkPatientId.trim();
+    const code = consentCode.trim().toUpperCase();
     if (!pid) {
       setLinkFeedback({ type: 'error', message: 'Please enter a Patient ID.' });
+      return;
+    }
+    if (!code) {
+      setLinkFeedback({ type: 'error', message: 'Please enter the patient’s consent code.' });
       return;
     }
 
@@ -54,8 +60,9 @@ export default function TherapistPortalModal({
     setLinkFeedback({ type: '', message: '' });
 
     try {
-      await linkTherapistPatient(therapistId, pid);
+      await linkTherapistPatient(therapistId, pid, code);
       setLinkPatientId('');
+      setConsentCode('');
       setLinkFeedback({ type: 'success', message: `✓ Patient "${pid}" linked successfully.` });
       refreshPatients();
       setTimeout(() => setLinkFeedback({ type: '', message: '' }), 4000);
@@ -97,12 +104,12 @@ export default function TherapistPortalModal({
         <View style={styles.linkCard}>
           <Text style={styles.sectionTitle}>LINK A PATIENT</Text>
           <Text style={styles.linkDescription}>
-            Enter a patient's ID to add them to your clinical caseload and access their stress reports.
+            Enter a patient's ID and the single-use consent code they generated to add them to your caseload.
           </Text>
           <View style={styles.linkInputRow}>
             <TextInput
               style={styles.linkInput}
-              placeholder="Enter Patient ID (e.g. maya_24)"
+              placeholder="Patient ID (e.g. maya_24)"
               placeholderTextColor="#A47B55"
               value={linkPatientId}
               onChangeText={(text) => {
@@ -110,6 +117,18 @@ export default function TherapistPortalModal({
                 if (linkFeedback.message) setLinkFeedback({ type: '', message: '' });
               }}
               autoCapitalize="none"
+              editable={!linkLoading}
+            />
+            <TextInput
+              style={[styles.linkInput, { maxWidth: 150 }]}
+              placeholder="Consent Code"
+              placeholderTextColor="#A47B55"
+              value={consentCode}
+              onChangeText={(text) => {
+                setConsentCode(text.toUpperCase());
+                if (linkFeedback.message) setLinkFeedback({ type: '', message: '' });
+              }}
+              autoCapitalize="characters"
               editable={!linkLoading}
               onSubmitEditing={handleLinkPatient}
             />

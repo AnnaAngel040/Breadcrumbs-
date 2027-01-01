@@ -28,11 +28,23 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      '/accounts': {
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true,
+      },
+      '/auth': {
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true,
+      },
       '/entries': {
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,
       },
       '/users': {
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true,
+      },
+      '/therapists': {
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,
       },

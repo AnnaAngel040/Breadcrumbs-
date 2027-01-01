@@ -46,10 +46,36 @@ def test_refine_threads_splits_distinct_stressors():
     ]
 
     threads = build_threads(entries, similarity_fn=is_same_stressor, similarity_threshold=0.3)
-    assert len(threads) >= 1
+    assert len(threads) >= 2
     # Check that all entries are accounted for
     total_entries = sum(len(v) for v in threads.values())
     assert total_entries == len(entries)
+
+
+def test_pipeline_stored_embeddings_split_real_model(tmp_path, monkeypatch):
+    from app import database, pipeline
+
+    db_file = str(tmp_path / "sim_test.db")
+    database.init_db(db_path=db_file)
+    monkeypatch.setattr(database, "DB_PATH", db_file)
+
+    # Patch insert_entry/get_entries_for_user defaults isn't needed if DB_PATH is bound at call time;
+    # call pipeline with monkeypatched database functions bound to db_file.
+    orig_insert = database.insert_entry
+    monkeypatch.setattr(database, "insert_entry", lambda **kw: orig_insert(db_path=db_file, **kw))
+
+    pipeline.process_text_entry("u_real", "My manager gave me an impossible deadline for the client launch.")
+    pipeline.process_text_entry("u_real", "My manager added even more urgent deadline work to my plate.")
+    pipeline.process_text_entry("u_real", "I am stressed about my salary negotiation and getting underpaid.")
+
+    stored = database.get_entries_for_user("u_real", db_path=db_file)
+    assert len(stored) == 3
+    assert all(e["transcript"] == "" for e in stored)
+    assert all(isinstance(e["embedding"], list) and len(e["embedding"]) == 384 for e in stored)
+
+    threads = build_threads(stored, similarity_fn=None, similarity_threshold=0.3)
+    assert len(threads) >= 2
+    assert sum(len(v) for v in threads.values()) == 3
 
 
 def test_evaluate_similarity_flexible_contracts():

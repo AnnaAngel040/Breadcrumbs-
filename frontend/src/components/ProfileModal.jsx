@@ -8,7 +8,7 @@ import {
   SafeAreaView,
   ScrollView,
 } from 'react-native';
-import { deleteUserData } from '../services/api';
+import { deleteUserData, generateConsentCode } from '../services/api';
 
 export default function ProfileModal({
   visible,
@@ -22,9 +22,25 @@ export default function ProfileModal({
   onSelectUser,
 }) {
   const [deleteMessage, setDeleteMessage] = useState('');
+  const [consentInfo, setConsentInfo] = useState(null);
+  const [consentError, setConsentError] = useState('');
+  const [consentLoading, setConsentLoading] = useState(false);
   const displayName = account?.display_name || userId;
   const role = account?.role || (userId?.startsWith('th_') ? 'therapist' : 'patient');
   const email = account?.email || `${userId}@breadcrumbs.internal`;
+
+  const handleGenerateConsentCode = async () => {
+    setConsentError('');
+    setConsentLoading(true);
+    try {
+      const data = await generateConsentCode(userId);
+      setConsentInfo(data);
+    } catch (err) {
+      setConsentError(err.message || 'Could not generate a consent code right now.');
+    } finally {
+      setConsentLoading(false);
+    }
+  };
 
   const handleDelete = async () => {
     const success = await deleteUserData(userId);
@@ -95,7 +111,7 @@ export default function ProfileModal({
               </View>
             </View>
 
-            {/* Patient ID Sharing Card — only for patients */}
+            {/* Patient ID & Consent Code Sharing Card — only for patients */}
             {role === 'patient' && (
               <View style={styles.patientIdCard}>
                 <Text style={styles.patientIdCardIcon}>🔗</Text>
@@ -103,8 +119,26 @@ export default function ProfileModal({
                   <Text style={styles.patientIdCardTitle}>Your Patient ID</Text>
                   <Text style={styles.patientIdCardValue}>{userId}</Text>
                   <Text style={styles.patientIdCardHint}>
-                    Share this ID with your therapist so they can link your account and view your stress reports.
+                    A therapist needs both your Patient ID and a single-use consent code before accessing your reports.
                   </Text>
+                  <TouchableOpacity
+                    style={[styles.consentBtn, consentLoading && { opacity: 0.6 }]}
+                    onPress={handleGenerateConsentCode}
+                    disabled={consentLoading}
+                  >
+                    <Text style={styles.consentBtnText}>
+                      {consentLoading ? 'Generating...' : 'Generate Consent Code (24h)'}
+                    </Text>
+                  </TouchableOpacity>
+                  {consentInfo?.consent_code ? (
+                    <View style={styles.consentCodeBox}>
+                      <Text style={styles.consentCodeLabel}>SINGLE-USE CONSENT CODE</Text>
+                      <Text style={styles.consentCodeValue}>{consentInfo.consent_code}</Text>
+                    </View>
+                  ) : null}
+                  {consentError ? (
+                    <Text style={styles.consentErrorText}>{consentError}</Text>
+                  ) : null}
                 </View>
               </View>
             )}
@@ -365,6 +399,48 @@ const styles = StyleSheet.create({
     color: '#15803D',
     fontWeight: '600',
     textAlign: 'center',
+  },
+  consentBtn: {
+    marginTop: 10,
+    backgroundColor: '#6D4330',
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    alignSelf: 'flex-start',
+    cursor: 'pointer',
+  },
+  consentBtnText: {
+    color: '#FFFDF7',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  consentCodeBox: {
+    marginTop: 10,
+    backgroundColor: '#FFFDF7',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(109, 67, 48, 0.25)',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  consentCodeLabel: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    color: '#825C3C',
+  },
+  consentCodeValue: {
+    marginTop: 2,
+    fontSize: 18,
+    fontWeight: '800',
+    letterSpacing: 2,
+    color: '#4A2E18',
+  },
+  consentErrorText: {
+    marginTop: 6,
+    fontSize: 11,
+    color: '#991B1B',
+    fontWeight: '600',
   },
   signOutBtn: {
     backgroundColor: '#FFFDF7',

@@ -129,6 +129,28 @@ def test_similarity_refinement_keeps_together_on_high_similarity():
     assert len(sub_threads) == 1
 
 
+def test_stored_embeddings_split_threads_without_transcript():
+    from app.threading_logic import build_threads, _evaluate_similarity
+    from app.database import get_entries_for_user
+
+    # Caller threshold overrides tuple[0] boolean when tuple[1] is a numeric score
+    assert _evaluate_similarity(lambda a, b: (True, 0.4), "a", "b", threshold=0.6) is False
+    assert _evaluate_similarity(lambda a, b: (False, 0.8), "a", "b", threshold=0.6) is True
+
+    db = _tmp_db()
+    insert_entry("u_emb", "Work/Career", 0.7, 0.9, transcript=None, reason="trigger: manager", entry_date="2026-09-01T10:00:00+00:00", embedding=[1.0, 0.0, 0.0], db_path=db)
+    insert_entry("u_emb", "Work/Career", 0.8, 0.9, transcript=None, reason="trigger: manager", entry_date="2026-09-02T10:00:00+00:00", embedding=[0.98, 0.1, 0.0], db_path=db)
+    insert_entry("u_emb", "Work/Career", 0.75, 0.9, transcript=None, reason="trigger: salary", entry_date="2026-09-03T10:00:00+00:00", embedding=[0.0, 1.0, 0.0], db_path=db)
+
+    stored = get_entries_for_user("u_emb", db_path=db)
+    assert stored[0]["embedding"] == [1.0, 0.0, 0.0]
+
+    threads = build_threads(stored, similarity_fn=None, similarity_threshold=0.5)
+    assert set(threads.keys()) == {"Work/Career#0", "Work/Career#1"}
+    assert len(threads["Work/Career#0"]) == 2
+    assert len(threads["Work/Career#1"]) == 1
+
+
 # ---------- matching ----------
 
 def test_matching_returns_at_most_three():

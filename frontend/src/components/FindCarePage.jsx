@@ -15,7 +15,7 @@ import {
 import {
   fetchTherapists,
   fetchUserOverview,
-  linkTherapistPatient,
+  patientLinkTherapist,
 } from '../services/api';
 import CalendarModal from './CalendarModal';
 import ProfileModal from './ProfileModal';
@@ -197,7 +197,7 @@ export default function FindCarePage({
 
   const handleLinkTherapist = async (therapist) => {
     try {
-      await linkTherapistPatient(therapist.id, userId);
+      await patientLinkTherapist(userId, therapist.id);
       setLinkedTherapists((prev) => new Set(prev).add(therapist.id));
       setLinkFeedback(`Linked to ${therapist.name}. The therapist can now view your stress report.`);
       setTimeout(() => setLinkFeedback(''), 3500);

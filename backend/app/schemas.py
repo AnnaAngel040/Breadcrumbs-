@@ -10,10 +10,10 @@ from pydantic import BaseModel, Field
 
 
 class TextEntryIn(BaseModel):
-    """For submitting an entry directly as text (testing, or if C's frontend
-    ever supports typed entries instead of only audio)."""
-    user_id: str
-    transcript: str = Field(..., min_length=1)
+    """For submitting an entry directly as text.
+    user_id is ignored when authenticated — the server uses the token's subject."""
+    user_id: Optional[str] = None
+    transcript: str = Field(..., min_length=1, max_length=10000)
 
 
 class EntryOut(BaseModel):
@@ -96,10 +96,16 @@ class TherapistOut(BaseModel):
 # ─── Account schemas ──────────────────────────────────────────────────────────
 
 class CreateAccountIn(BaseModel):
-    user_id: str = Field(..., min_length=3)
-    display_name: str = Field(..., min_length=1)
+    user_id: str = Field(..., min_length=3, max_length=64, pattern="^[A-Za-z0-9_.-]+$")
+    display_name: str = Field(..., min_length=1, max_length=120)
     role: str = Field("patient", pattern="^(patient|therapist)$")
     email: Optional[str] = None
+    password: str = Field(..., min_length=8, max_length=128)
+
+
+class LoginIn(BaseModel):
+    user_id: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
 
 
 class AccountOut(BaseModel):
@@ -108,6 +114,22 @@ class AccountOut(BaseModel):
     role: str
     email: Optional[str] = None
     created_at: str
+
+
+class AuthOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    account: AccountOut
+
+
+class LinkPatientIn(BaseModel):
+    consent_code: str = Field(..., min_length=6, max_length=32)
+
+
+class ConsentCodeOut(BaseModel):
+    consent_code: str
+    patient_id: str
+    expires_at: str
 
 
 class TherapistProfileIn(BaseModel):

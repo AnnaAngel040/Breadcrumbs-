@@ -8,7 +8,35 @@
  *   - demo_flagged
  */
 
-const BASE_URL = 'http://127.0.0.1:8000';
+const BASE_URL = (import.meta.env?.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
+const TOKEN_STORAGE_KEY = 'breadcrumbs_auth_token';
+
+export function getAuthToken() {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(TOKEN_STORAGE_KEY) || '';
+    }
+  } catch {}
+  return '';
+}
+
+export function setAuthToken(token) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (token) window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+      else window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {}
+}
+
+export function clearAuthToken() {
+  setAuthToken('');
+}
+
+function authHeaders(extra = {}) {
+  const token = getAuthToken();
+  return token ? { Authorization: `Bearer ${token}`, ...extra } : { ...extra };
+}
 
 // In-memory fallback entries when backend is offline
 const fallbackEntries = {
@@ -43,8 +71,8 @@ export async function submitTextEntry(userId, transcript) {
   try {
     const res = await fetch(`${BASE_URL}/entries/text`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user_id: userId, transcript }),
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ transcript }),
       signal: AbortSignal.timeout(20000)
     });
     if (res.ok) return await res.json();
@@ -104,28 +132,43 @@ export async function submitTextEntry(userId, transcript) {
   return simulated;
 }
 
-export async function submitAudioEntry(userId, audioBlob) {
-  try {
-    const formData = new FormData();
-    formData.append('user_id', userId);
-    formData.append('audio', audioBlob, 'checkin.webm');
+function audioFilenameForBlob(audioBlob) {
+  const mime = (audioBlob?.type || '').toLowerCase();
+  if (mime.includes('mp4') || mime.includes('m4a')) return 'checkin.mp4';
+  if (mime.includes('ogg')) return 'checkin.ogg';
+  if (mime.includes('wav')) return 'checkin.wav';
+  return 'checkin.webm';
+}
 
-    const res = await fetch(`${BASE_URL}/entries/audio`, {
-      method: 'POST',
-      body: formData,
-      signal: AbortSignal.timeout(30000)
-    });
-    if (res.ok) return await res.json();
-  } catch (e) {
-    console.warn('Backend audio endpoint error:', e.message);
+export async function submitAudioEntry(userId, audioBlob) {
+  if (!audioBlob || audioBlob.size === 0) {
+    throw new Error('No audio was captured. Please try speaking into your microphone again.');
   }
 
-  return null;
+  const formData = new FormData();
+  formData.append('audio', audioBlob, audioFilenameForBlob(audioBlob));
+
+  const res = await fetch(`${BASE_URL}/entries/audio`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: formData,
+    signal: AbortSignal.timeout(60000),
+  });
+
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData.detail || `Audio transcription failed (HTTP ${res.status}).`);
+  }
+
+  return await res.json();
 }
 
 export async function fetchUserEntries(userId) {
   try {
-    const res = await fetch(`${BASE_URL}/users/${userId}/entries`, { signal: AbortSignal.timeout(2500) });
+    const res = await fetch(`${BASE_URL}/users/${encodeURIComponent(userId)}/entries`, {
+      headers: authHeaders(),
+      signal: AbortSignal.timeout(2500),
+    });
     if (res.ok) return await res.json();
   } catch (e) {
     // fallback
@@ -135,7 +178,10 @@ export async function fetchUserEntries(userId) {
 
 export async function fetchUserThreads(userId) {
   try {
-    const res = await fetch(`${BASE_URL}/users/${userId}/threads`, { signal: AbortSignal.timeout(2500) });
+    const res = await fetch(`${BASE_URL}/users/${encodeURIComponent(userId)}/threads`, {
+      headers: authHeaders(),
+      signal: AbortSignal.timeout(2500),
+    });
     if (res.ok) return await res.json();
   } catch (e) {
     // fallback
@@ -177,7 +223,10 @@ export async function fetchUserThreads(userId) {
 
 export async function fetchUserOverview(userId) {
   try {
-    const res = await fetch(`${BASE_URL}/users/${encodeURIComponent(userId)}/overview`, { signal: AbortSignal.timeout(2500) });
+    const res = await fetch(`${BASE_URL}/users/${encodeURIComponent(userId)}/overview`, {
+      headers: authHeaders(),
+      signal: AbortSignal.timeout(2500),
+    });
     if (res.ok) return await res.json();
   } catch (e) {
     // fallback
@@ -197,7 +246,10 @@ export async function fetchUserOverview(userId) {
 export async function fetchUserReport(userId, period = "last 14 days") {
 
   try {
-    const res = await fetch(`${BASE_URL}/users/${userId}/report?period=${encodeURIComponent(period)}`, { signal: AbortSignal.timeout(2500) });
+    const res = await fetch(`${BASE_URL}/users/${encodeURIComponent(userId)}/report?period=${encodeURIComponent(period)}`, {
+      headers: authHeaders(),
+      signal: AbortSignal.timeout(2500),
+    });
     if (res.ok) return await res.json();
   } catch (e) {
     // fallback
@@ -232,7 +284,7 @@ export async function fetchTherapists(userId, category = "Work/Career", options 
 
 
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    const res = await fetch(url, { headers: authHeaders(), signal: AbortSignal.timeout(3000) });
     if (res.ok) return await res.json();
   } catch (e) {
     console.warn('Backend therapists endpoint unavailable, using simulated data:', e.message);
@@ -305,7 +357,10 @@ export async function fetchTherapists(userId, category = "Work/Career", options 
 
 export async function deleteUserData(userId) {
   try {
-    const res = await fetch(`${BASE_URL}/users/${userId}/entries`, { method: 'DELETE' });
+    const res = await fetch(`${BASE_URL}/users/${encodeURIComponent(userId)}/entries`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
     if (res.ok) {
       delete fallbackEntries[userId];
       return true;
@@ -319,7 +374,7 @@ export async function deleteUserData(userId) {
 
 // ─── Account & Auth Management ──────────────────────────────────────────────
 
-// In-memory fallback accounts for demo mode
+// In-memory fallback accounts for offline demo mode
 const fallbackAccounts = {
   demo_escalating: { user_id: 'demo_escalating', display_name: 'Alex Rivera', role: 'patient', email: 'alex@example.com' },
   demo_improving: { user_id: 'demo_improving', display_name: 'Jordan Taylor', role: 'patient', email: 'jordan@example.com' },
@@ -327,75 +382,90 @@ const fallbackAccounts = {
   th_chen: { user_id: 'th_chen', display_name: 'Dr. Amara Chen', role: 'therapist', email: 'amara.chen@clinic.org' }
 };
 
-export async function createAccount(userId, displayName, role = 'patient', email = null) {
-  try {
-    const res = await fetch(`${BASE_URL}/accounts`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        user_id: userId,
-        display_name: displayName,
-        role: role,
-        email: email || undefined
-      }),
-      signal: AbortSignal.timeout(4000)
-    });
-    if (res.ok) {
-      return await res.json();
-    } else if (res.status === 409) {
-      throw new Error(`User ID "${userId}" is already registered. Please sign in or use another username.`);
-    } else {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.detail || 'Failed to create account.');
-    }
-  } catch (err) {
-    if (err.message.includes('already registered') || err.message.includes('Failed to create')) throw err;
-    console.warn('Backend accounts unavailable, saving simulated account:', err.message);
+export async function createAccount(userId, displayName, role = 'patient', email = null, password = '') {
+  const res = await fetch(`${BASE_URL}/accounts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      user_id: userId,
+      display_name: displayName,
+      role: role,
+      email: email || undefined,
+      password: password,
+    }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (res.ok) {
+    const data = await res.json();
+    if (data.access_token) setAuthToken(data.access_token);
+    return data.account || data;
   }
+  if (res.status === 409) {
+    throw new Error(`User ID "${userId}" is already registered. Please sign in or use another username.`);
+  }
+  const errData = await res.json().catch(() => ({}));
+  throw new Error(errData.detail || 'Failed to create account.');
+}
 
-  // Fallback simulation for offline mode
-  const newAccount = {
-    user_id: userId,
-    display_name: displayName,
-    role: role,
-    email: email || '',
-    created_at: new Date().toISOString()
-  };
-  fallbackAccounts[userId] = newAccount;
-  return newAccount;
+export async function loginAccount(userId, password) {
+  const res = await fetch(`${BASE_URL}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ user_id: userId, password }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (res.ok) {
+    const data = await res.json();
+    if (data.access_token) setAuthToken(data.access_token);
+    return data.account || data;
+  }
+  const errData = await res.json().catch(() => ({}));
+  throw new Error(errData.detail || 'Invalid user ID or password.');
 }
 
 export async function getAccount(userId) {
-  try {
-    const res = await fetch(`${BASE_URL}/accounts/${encodeURIComponent(userId)}`, { signal: AbortSignal.timeout(3000) });
-    if (res.ok) {
-      return await res.json();
-    } else if (res.status === 404) {
-      if (!fallbackAccounts[userId]) {
-        throw new Error(`Account "${userId}" not found. Please click "Create Account" first.`);
-      }
+  const res = await fetch(`${BASE_URL}/accounts/${encodeURIComponent(userId)}`, {
+    headers: authHeaders(),
+    signal: AbortSignal.timeout(3000),
+  });
+  if (res.ok) {
+    return await res.json();
+  }
+  const errData = await res.json().catch(() => ({}));
+  throw new Error(errData.detail || 'Unable to load account. Please sign in again.');
+}
+
+export async function generateConsentCode(userId) {
+  const res = await fetch(`${BASE_URL}/users/${encodeURIComponent(userId)}/consent-codes`, {
+    method: 'POST',
+    headers: authHeaders(),
+    signal: AbortSignal.timeout(4000),
+  });
+  if (res.ok) return await res.json();
+  const errData = await res.json().catch(() => ({}));
+  throw new Error(errData.detail || 'Could not generate consent code.');
+}
+
+export async function patientLinkTherapist(patientId, therapistId) {
+  const res = await fetch(
+    `${BASE_URL}/users/${encodeURIComponent(patientId)}/therapists/${encodeURIComponent(therapistId)}/link`,
+    {
+      method: 'POST',
+      headers: authHeaders(),
+      signal: AbortSignal.timeout(4000),
     }
-  } catch (err) {
-    if (err.message.includes('not found')) throw err;
-    console.warn('Backend accounts endpoint unreachable:', err.message);
-  }
-
-  if (fallbackAccounts[userId]) {
-    return fallbackAccounts[userId];
-  }
-
-  return {
-    user_id: userId,
-    display_name: userId,
-    role: userId.startsWith('th_') ? 'therapist' : 'patient',
-    email: `${userId}@breadcrumbs.internal`,
-    created_at: new Date().toISOString()
-  };
+  );
+  if (res.ok) return await res.json();
+  const errData = await res.json().catch(() => ({}));
+  throw new Error(errData.detail || 'Could not grant consent to this therapist.');
 }
 
 export async function listAllUsers() {
   try {
-    const res = await fetch(`${BASE_URL}/admin/users`, { signal: AbortSignal.timeout(2000) });
+    const res = await fetch(`${BASE_URL}/admin/users`, {
+      headers: authHeaders(),
+      signal: AbortSignal.timeout(2000),
+    });
     if (res.ok) {
       const data = await res.json();
       return data.user_ids || [];
@@ -408,76 +478,55 @@ export async function listAllUsers() {
 
 export async function getTherapistPatients(therapistId) {
   try {
-    const res = await fetch(`${BASE_URL}/therapists/${encodeURIComponent(therapistId)}/patients`, { signal: AbortSignal.timeout(3000) });
-    if (res.ok) return await res.json();
-  } catch (e) {
-    // fallback
-  }
-
-  return [
-    {
-      patient_id: "demo_escalating",
-      display_name: "Alex Rivera",
-      linked_at: new Date(Date.now() - 14*86400000).toISOString(),
-      overall_severity: "high",
-      overall_decay_score: 0.742,
-      active_stressor_count: 2,
-      crisis_resources_shown: false
-    },
-    {
-      patient_id: "demo_improving",
-      display_name: "Jordan Taylor",
-      linked_at: new Date(Date.now() - 10*86400000).toISOString(),
-      overall_severity: "low",
-      overall_decay_score: 0.315,
-      active_stressor_count: 1,
-      crisis_resources_shown: false
-    },
-    {
-      patient_id: "demo_flagged",
-      display_name: "Sam Harper",
-      linked_at: new Date(Date.now() - 2*86400000).toISOString(),
-      overall_severity: "flagged",
-      overall_decay_score: 0.960,
-      active_stressor_count: 1,
-      crisis_resources_shown: true
-    }
-  ];
-}
-
-export async function linkTherapistPatient(therapistId, patientId) {
-  try {
-    const res = await fetch(`${BASE_URL}/therapists/${encodeURIComponent(therapistId)}/patients/${encodeURIComponent(patientId)}`, {
-      method: 'POST',
-      signal: AbortSignal.timeout(3000)
+    const res = await fetch(`${BASE_URL}/therapists/${encodeURIComponent(therapistId)}/patients`, {
+      headers: authHeaders(),
+      signal: AbortSignal.timeout(3000),
     });
     if (res.ok) return await res.json();
   } catch (e) {
     // fallback
   }
-  return { therapist_id: therapistId, patient_id: patientId, linked_at: new Date().toISOString() };
+
+  return [];
+}
+
+export async function linkTherapistPatient(therapistId, patientId, consentCode) {
+  const res = await fetch(
+    `${BASE_URL}/therapists/${encodeURIComponent(therapistId)}/patients/${encodeURIComponent(patientId)}`,
+    {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ consent_code: consentCode }),
+      signal: AbortSignal.timeout(4000),
+    }
+  );
+  if (res.ok) return await res.json();
+  const errData = await res.json().catch(() => ({}));
+  throw new Error(errData.detail || 'Invalid or expired patient consent code.');
 }
 
 export async function fetchTherapistPatientReport(therapistId, patientId) {
-  try {
-    const res = await fetch(`${BASE_URL}/therapists/${encodeURIComponent(therapistId)}/patients/${encodeURIComponent(patientId)}/report`, {
-      signal: AbortSignal.timeout(3500)
-    });
-    if (res.ok) return await res.json();
-  } catch (e) {
-    console.warn('Therapist report endpoint unreachable, falling back to local computation:', e.message);
-  }
-  return fetchUserReport(patientId);
+  const res = await fetch(
+    `${BASE_URL}/therapists/${encodeURIComponent(therapistId)}/patients/${encodeURIComponent(patientId)}/report`,
+    {
+      headers: authHeaders(),
+      signal: AbortSignal.timeout(3500),
+    }
+  );
+  if (res.ok) return await res.json();
+  const errData = await res.json().catch(() => ({}));
+  throw new Error(errData.detail || 'Unable to load patient report.');
 }
 
 export async function fetchTherapistPatientEntries(therapistId, patientId) {
-  try {
-    const res = await fetch(`${BASE_URL}/therapists/${encodeURIComponent(therapistId)}/patients/${encodeURIComponent(patientId)}/entries`, {
-      signal: AbortSignal.timeout(3000)
-    });
-    if (res.ok) return await res.json();
-  } catch (e) {
-    console.warn('Therapist entries endpoint unreachable, falling back:', e.message);
-  }
-  return fetchUserEntries(patientId);
+  const res = await fetch(
+    `${BASE_URL}/therapists/${encodeURIComponent(therapistId)}/patients/${encodeURIComponent(patientId)}/entries`,
+    {
+      headers: authHeaders(),
+      signal: AbortSignal.timeout(3000),
+    }
+  );
+  if (res.ok) return await res.json();
+  const errData = await res.json().catch(() => ({}));
+  throw new Error(errData.detail || 'Unable to load patient entries.');
 }
